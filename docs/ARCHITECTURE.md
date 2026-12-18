@@ -65,7 +65,19 @@ sequenceDiagram
 | `front` | api, prometheus, grafana (+ portainer en Swarm) | ce qui est exposé aux utilisateurs |
 | `back` | floci, init, api, worker, prometheus | données et traitements internes |
 
-> 📝 **À compléter par le rôle Plateforme** (PR relue par l'équipe) : pourquoi ce découpage ? Quel risque évite-t-il ?
+**Pourquoi ce découpage ?** On sépare ce qui reçoit des requêtes de l'extérieur (`front`) de ce qui
+détient les données ou les traite (`back`). Un conteneur ne peut joindre que les conteneurs d'un
+réseau auquel il est attaché. Seuls `api` et `prometheus` sont sur les deux réseaux : ce sont les
+deux seuls points de passage, et chacun ne fait qu'une chose précise (écrire un job, lire des métriques).
+
+**Quel risque évite-t-il ?** Si Grafana, la partie la plus exposée (interface web, comptes, plugins),
+était compromis, l'attaquant serait sur `front` : il ne pourrait joindre ni Floci (les fichiers, la
+queue, la table) ni le worker. Il lui faudrait d'abord compromettre l'API. De même, le worker n'est
+sur aucun réseau exposé et ne publie aucun port : seule la queue SQS lui envoie du travail.
+
+> Limite connue : en dev, `back` n'est pas `internal`, car le port 4566 de Floci est publié sur
+> `127.0.0.1` pour déboguer avec `aws --endpoint-url`, et Docker ne publie pas de port sur un réseau
+> `internal`. Ce port n'écoute que sur la machine locale.
 
 ## Stockage
 
