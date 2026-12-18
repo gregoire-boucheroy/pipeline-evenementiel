@@ -1,6 +1,6 @@
 # Atelier — Pipeline événementiel en équipe : Docker, Swarm & Floci
 
-[![ci](https://github.com/<owner>/<repo>/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/<owner>/<repo>/actions/workflows/ci.yml)
+[![ci](https://github.com/gregoire-boucheroy/pipeline-evenementiel/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gregoire-boucheroy/pipeline-evenementiel/actions/workflows/ci.yml)
 
 > **Équipes :** 4 étudiants (3 possible) · **Environnement :** GitHub Codespaces uniquement
 
