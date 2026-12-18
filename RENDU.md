@@ -165,13 +165,13 @@ Un `apt-get upgrade` dans le Dockerfile les corrige (0 HIGH) mais ajoute une cou
 |---|---|
 | Issue | #46 |
 | PR de correction | #47 |
-| Détecté à / résolu à | 15:17:04 / 15:20:25 (18/12, coupure de 3 min 21 s) |
+| Détecté à / résolu à | 15:17:04 / 15:20:25 (18/12, heures de Paris, UTC+1 ; coupure d'au moins 3 min 21 s) |
 
 **Résumé** (2 lignes, compréhensible par un non-technicien) :
 
-> Pendant un peu plus de 3 minutes, plus aucun fichier ne pouvait être déposé : le registre où l'application note chaque dépôt avait disparu. Rien ne signalait la panne ; nos dépôts de test l'ont repérée en une minute, et recréer le registre a tout rétabli.
+> Pendant au moins 3 minutes, on ne pouvait plus ni déposer un fichier, ni consulter l'état d'un dépôt : le registre où l'application note chaque dépôt avait disparu. Rien ne signalait la panne ; nos dépôts de test l'ont repérée en une minute, et recréer le registre a tout rétabli.
 
-**Chronologie** :
+**Chronologie** (heures de Paris, UTC+1 ; E1 donne les siennes en UTC) :
 
 | Heure | Événement |
 |---|---|
@@ -184,12 +184,14 @@ Un `apt-get upgrade` dans le Dockerfile les corrige (0 HIGH) mais ajoute une cou
 | 15:20:06 | Réparation : `docker compose run --rm init` → « Table results : créée », le reste « existe déjà » |
 | 15:20:25 | Fin de l'init, uploads de nouveau en `202` |
 | 15:20:43 | `tests/e2e.sh` réussi : production rétablie |
-| 15:22 | @gab-gde corrige le nom de la table dans le diagnostic (`results`, pas `jobs`) et complète l'impact |
+| 15:20:53 | Titre de #46 corrigé : table `results`, pas `jobs` |
+| 15:22 | @gab-gde confirme le nom de la table (`TABLE_NAME` dans `app.py` et `init-aws.sh`) et complète l'impact (jobs perdus, fichiers orphelins) |
 | 15:23 | PR #47 ouverte : `/healthz` vérifie bucket, table et queue |
+| 16:05 | #47 mergée, #46 fermée |
 
 **Cause racine** (les « 5 pourquoi ») :
 
-> 1. **Pourquoi les dépôts échouaient-ils ?** L'API écrivait le fichier dans S3, puis `PutItem` échouait (`ResourceNotFoundException`) : la table `results` n'existait plus.
+> 1. **Pourquoi les dépôts et les consultations échouaient-ils ?** Pour un dépôt, l'API écrivait le fichier dans S3, puis `PutItem` échouait ; pour `GET /status`, c'était `GetItem`. Les deux renvoyaient `ResourceNotFoundException`, donc `503` : la table `results` n'existait plus.
 > 2. **Pourquoi la table n'existait-elle plus ?** Elle a été supprimée pendant que la stack tournait (panne injectée), et rien ne la recrée : `init` ne tourne qu'au démarrage (`service_completed_successfully`).
 > 3. **Pourquoi personne n'a-t-il été prévenu ?** Les conteneurs restaient `healthy`, `/healthz` répondait `200` et les cibles Prometheus étaient `UP` : seuls nos uploads de test ont montré la panne.
 > 4. **Pourquoi `/healthz` répondait-il `200` ?** Il ne vérifiait que le bucket (`head_bucket`), comme le prévoyait le contrat v1. « Floci répond » n'est pas « l'API peut enregistrer un dépôt ».
@@ -197,10 +199,14 @@ Un `apt-get upgrade` dans le Dockerfile les corrige (0 HIGH) mais ajoute une cou
 
 **Ce qui a bien marché / ce qui a mal marché** :
 
-> **Bien** : les uploads de test toutes les minutes ont détecté la panne en moins d'une minute. Les logs de l'API nommaient l'opération et l'erreur (`PutItem`, `ResourceNotFoundException`), ce qui a mené au diagnostic en 2 minutes, sans indice. `init-aws.sh` étant idempotent, la réparation a tenu en une commande (19 s) sans toucher au bucket ni aux queues, et `tests/e2e.sh` a confirmé le retour à la normale.
+> **Bien** : les uploads de test toutes les minutes ont détecté la panne en 62 s au plus (dernier `202` à 15:16:02, premier `503` à 15:17:04). Les logs de l'API nommaient l'opération et l'erreur (`PutItem`, `ResourceNotFoundException`), ce qui a mené au diagnostic en 2 minutes, sans indice. `init-aws.sh` étant idempotent, la réparation a tenu en une commande (19 s) sans toucher au bucket ni aux queues, et `tests/e2e.sh` a confirmé le retour à la normale.
 > **Mal** : aucun signal automatique (healthcheck, `/healthz`, cibles Prometheus). Le panel « Erreurs 5xx de l'API » n'est monté qu'à 19 % à 15:19 et 28 % au plus, alors que 100 % des uploads échouaient : il mélange toutes les routes, et les `/healthz` du healthcheck (en `200`) diluent les échecs ; et aucune alerte n'y est branchée. Le premier diagnostic donnait le mauvais nom de table (`jobs`). La stack ne tournait que sur un poste, donc le responsable ne voyait ni Grafana ni les logs. Enfin, la table recréée est vide : les jobs d'avant la panne sont perdus (`GET /status` → `404`), et chaque upload refusé a laissé un fichier orphelin dans S3.
 
 **Actions pour que ça ne se reproduise pas** (avec un responsable chacune) :
 
-- [ ] `/healthz` vérifie les trois ressources de `POST /upload` (bucket, table, queue) : l'API passe `unhealthy` en ~30 s si l'une disparaît, testé en rejouant l'incident (#47) — @gab-gde
-- [ ] Alerte Grafana sur le taux de `5xx` de la route `/upload` seule, pour être prévenu sans uploads de test — @gregoire-boucheroy
+- [x] `/healthz` vérifie les trois ressources de `POST /upload` (bucket, table, queue) : l'API passe `unhealthy` en ~30 s si l'une disparaît, testé en rejouant l'incident (#47, mergée) — @gab-gde
+- [ ] Alerte Grafana sur le taux d'échec de `/upload` seule, avec une fenêtre courte et une durée minimale (`for: 1m`), pour être prévenu sans uploads de test. La fenêtre `[5m]` du panel mélangeait les lots en `202` d'avant la panne, qui a duré moins de 5 min ; `[1m]` serait parfois vide entre deux lots de `load.sh 5 1`. Avec `[2m]`, l'alerte aurait sonné vers 15:19 — @gregoire-boucheroy
+  ```promql
+  sum(rate(http_requests_total{route="/upload",code=~"5.."}[2m]))
+    / sum(rate(http_requests_total{route="/upload"}[2m])) > 0.5
+  ```
