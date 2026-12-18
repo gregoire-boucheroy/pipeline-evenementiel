@@ -1,8 +1,8 @@
 # 👥 Équipe
 
-**Nom de l'équipe** : <nom de l'équipe>
+**Nom de l'équipe** : Nova Dépôts
 
-**Dépôt** : https://github.com/<owner>/<repo>
+**Dépôt** : https://github.com/gregoire-boucheroy/pipeline-evenementiel
 
 <!-- Un tableau par rôle, séparés par un titre : chacun ne modifie que le sien, sans conflit avec les autres. -->
 
@@ -22,13 +22,7 @@
 
 | Login GitHub | Rôle(s) | Prénom Nom |
 |---|---|---|
-| @LOGIN_INFRA | Plateforme | <nom prénom> |
-
-### Rôle 4 — CI & Ops
-
-| Login GitHub | Rôle(s) | Prénom Nom |
-|---|---|---|
-| @LOGIN_OPS | CI & Ops | <nom prénom> |
+| @gregoire-boucheroy | Plateforme, CI & Ops | Gregoire Boucheroy |
 
 <!--
 Règles :
