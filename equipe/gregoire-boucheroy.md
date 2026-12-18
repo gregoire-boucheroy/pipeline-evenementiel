@@ -21,8 +21,10 @@ Plateforme, CI & Ops (équipe de deux : je cumule les deux rôles « infra »).
 | #28 | feat(ops): scrape api and worker replicas with DNS discovery | #27 |
 | #31 | feat(ops): add pipeline Grafana dashboard with health, throughput and worker panels | #29 |
 | #35 | ci(ci): add build, Trivy scan, e2e and GHCR push jobs | #34 |
-| #39 | docs(docs): answer Plateforme and CI & Ops questions and E1 (en relecture) | #38 |
-| #41 | docs(docs): show the team CI badge in the README (en relecture) | #40 |
+| #39 | docs(docs): answer Plateforme and CI & Ops questions and E1 | #38 |
+| #41 | docs(docs): show the team CI badge in the README | #40 |
+| #49 | docs(docs): write the post-mortem of incident #46 | #48 |
+| #51 | docs(docs): apply review precisions to RENDU and fiche | #50 |
 
 Release : tag `v1.0.0` poussé, CI du tag verte, images `api:1.0.0` et `worker:1.0.0` publiées sur GHCR, release `v1.0.0` rédigée (ce qui marche, limites connues, contributeurs).
 
@@ -41,7 +43,9 @@ Release : tag `v1.0.0` poussé, CI du tag verte, images `api:1.0.0` et `worker:1
 | #23 | Testé sur un vrai Floci : message sans `key` reçu 3 fois, item `FAILED` avec `filename` et `submitted_at` conservés, 1 message dans `jobs-dlq`. Trouvé : un `job_id` inconnu créait un item `FAILED` fantôme, et un job déjà `DONE` déclenchait un faux `ERROR`. Corrigé dans #32 |
 | #32 | Les deux cas de ma relecture de #23 rejoués avec moto : plus d'item fantôme, refus journalisé en `INFO`, job `PENDING` toujours passé en `FAILED` |
 | #33 | Chaque affirmation du rendu et de sa fiche vérifiée contre #22, #23 et #32 ; demandé de merger #32 d'abord |
-| #37 | Changements demandés : 0 faille HIGH, mais images à 225 et 217 Mo, au-dessus des 200 Mo notés par `check.sh`. Mesuré la couche `apt-get upgrade` (30 Mo) et essayé 3 variantes, aucune sous 200 Mo |
+| #37 | Première version : changements demandés (0 faille HIGH, mais images à 225 et 217 Mo, au-dessus des 200 Mo notés par `check.sh` ; couche `apt-get upgrade` mesurée à 30 Mo, 3 variantes essayées, aucune sous 200 Mo). Deuxième version (upgrade retiré, `--no-compile`, pip retiré, risque accepté documenté) : images à 173 et 169 Mo, plus de pip ni de `.pyc` dans le conteneur, e2e vert. Approuvée |
+| #45 | Liens, commit `d0d9564` et réponses Swarm d'E4 vérifiés contre `swarm-up.sh` et `stack.yml`. Trouvé : l'écart de 201 jobs pour 200 uploads venait du `tests/e2e.sh` lancé avant `load.sh`, pas d'une extrapolation ; source du p95 demandée. Corrigé, puis approuvée |
+| #47 | Correctif de l'incident #46 : tests qui échouent sur `main` et passent sur la PR, incident rejoué (table supprimée → `/healthz` 503 `table results`, API `unhealthy` en 32 s, `healthy` après réparation), premier déploiement Swarm sur Floci vide (aucune tâche remplacée) |
 
 ## Une difficulté rencontrée et comment je l'ai résolue
 
