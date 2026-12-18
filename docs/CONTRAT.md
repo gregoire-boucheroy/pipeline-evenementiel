@@ -82,7 +82,7 @@ Toutes les réponses sont en JSON (sauf `/metrics`). Le **code HTTP** et la **pr
 |---|---|---|
 | `POST /upload` | `multipart/form-data`, champ **`file`**, 10 Mo max | `202 {"job_id": "<uuid>"}` · `400 {"error": "champ multipart 'file' manquant"}` · `413 {"error": "fichier trop volumineux (10 Mo maximum)"}` · `503 {"error": "stockage indisponible, réessayez plus tard"}` si S3, DynamoDB ou SQS échoue |
 | `GET /status/<job_id>` | — | `200` l'item DynamoDB à plat (nombres en entiers, via `to_json`) · `404 {"error": "job <job_id> inconnu"}` · `503 {"error": "stockage indisponible, réessayez plus tard"}` |
-| `GET /healthz` | — | `200 {"status": "ok", "version": "<APP_VERSION>"}` si Floci répond (`head_bucket` sur `uploads`) · `503 {"status": "error"}` sinon |
+| `GET /healthz` | — | `200 {"status": "ok", "version": "<APP_VERSION>"}` si les trois ressources de `POST /upload` répondent (`head_bucket` sur `uploads`, `describe_table` sur `results`, `get_queue_url` sur `jobs`) · `503 {"status": "error", "failed": "<ressource>"}` sinon, avec la première ressource en échec (ex. `"table results"`, incident #46) |
 | `GET /metrics` | — | `200`, format texte Prometheus |
 
 Ordre imposé dans `POST /upload` : **1.** `put_object` S3 → **2.** `put_item` `PENDING` → **3.** `send_message` SQS → **4.** métriques → **5.** `202`.
