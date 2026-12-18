@@ -96,11 +96,19 @@ def too_large(_err):
 
 @app.get("/healthz")
 def healthz():
-    try:
-        aws("s3").head_bucket(Bucket=BUCKET_NAME)
-    except AWS_ERRORS as exc:
-        app.logger.warning("healthz : bucket %s injoignable (%s)", BUCKET_NAME, exc)
-        return jsonify(status="error", version=APP_VERSION), 503
+    # Les trois ressources dont POST /upload a besoin. Ne vérifier que le bucket laissait l'API
+    # « healthy » alors que 100 % des dépôts échouaient en 503 (incident #46 : table supprimée).
+    checks = (
+        (f"bucket {BUCKET_NAME}", lambda: aws("s3").head_bucket(Bucket=BUCKET_NAME)),
+        (f"table {TABLE_NAME}", lambda: aws("dynamodb").describe_table(TableName=TABLE_NAME)),
+        (f"queue {QUEUE_NAME}", lambda: aws("sqs").get_queue_url(QueueName=QUEUE_NAME)),
+    )
+    for resource, check in checks:
+        try:
+            check()
+        except AWS_ERRORS as exc:
+            app.logger.warning("healthz : %s injoignable ou absente (%s)", resource, exc)
+            return jsonify(status="error", version=APP_VERSION, failed=resource), 503
     return jsonify(status="ok", version=APP_VERSION), 200
 
 
