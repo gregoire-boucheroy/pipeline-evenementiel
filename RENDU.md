@@ -78,7 +78,7 @@ Un `apt-get upgrade` dans le Dockerfile les corrige (0 HIGH) mais ajoute une cou
 **Q3.** Pourquoi `docker stack deploy` a-t-il besoin d'une registry, alors que `docker compose` non ?
 
 > `docker compose` construit les images sur la machine où tournent les conteneurs : elles sont déjà dans le cache local. `docker stack deploy` ignore `build:` et confie les tâches à l'orchestrateur, qui peut les placer sur n'importe quel nœud : chaque nœud doit pouvoir **tirer** l'image par son nom.
-> D'où la registry `localhost:5000` lancée par `swarm-up.sh`, et dans `stack.yml` des images nommées `${REGISTRY:-localhost:5000}/pipeline-api:${TAG:-1.0.0}` : registry et version sont des variables. C'est ce qui permet le rolling update : on pousse `TAG=1.1.0` dans la registry, puis `docker service update --image …:1.1.0` fait tirer la nouvelle version (E1).
+> D'où la registry `localhost:5000` lancée par `swarm-up.sh`, et le même nom d'image `${REGISTRY:-localhost:5000}/pipeline-api:${TAG:-1.0.0}` dans `compose.yml` (qui construit et pousse) et dans `stack.yml` (qui déploie). Pour le rolling update, `TAG=1.1.0 docker compose build/push` publie la nouvelle version dans la registry, puis `docker service update --image …:1.1.0` la fait tirer par chaque tâche (E1). `TAG=1.1.0 ./scripts/swarm-up.sh` ferait de même pour toute la stack. Sans `TAG`, il redéploierait `1.0.0`.
 
 **Q4.** Les Docker secrets n'existent qu'en mode Swarm. Où se trouve le secret dans le conteneur, et en quoi est-ce mieux qu'une variable d'environnement ?
 
