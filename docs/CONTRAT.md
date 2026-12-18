@@ -60,7 +60,7 @@ Un seul item par job, **à plat** : `GET /status` le renvoie tel quel.
 | `words` | N | worker | si `DONE` : `len(texte.split())` |
 | `bytes` | N | worker | si `DONE` : `len(data)`, taille brute en octets |
 | `sha256` | S | worker | si `DONE` : `hashlib.sha256(data).hexdigest()`, 64 caractères hexadécimaux minuscules |
-| `error` | S | worker | si `FAILED` : message court, contient « introuvable » quand le fichier S3 manque |
+| `error` | S | worker (ou API) | si `FAILED` : message court, contient « introuvable » quand le fichier S3 manque, « SQS » quand l'API n'a pas pu publier le job |
 
 - `texte` = `data.decode("utf-8", errors="replace")` : un fichier binaire ne fait jamais planter le worker.
 - Le SHA-256 est calculé sur les **octets bruts** (`data`), pas sur le texte décodé.
@@ -86,6 +86,8 @@ Toutes les réponses sont en JSON (sauf `/metrics`). Le **code HTTP** et la **pr
 | `GET /metrics` | — | `200`, format texte Prometheus |
 
 Ordre imposé dans `POST /upload` : **1.** `put_object` S3 → **2.** `put_item` `PENDING` → **3.** `send_message` SQS → **4.** métriques → **5.** `202`.
+
+Si l'étape 3 échoue alors que l'item `PENDING` est déjà écrit, aucun worker ne recevra le job : l'API réécrit l'item en `FAILED` (`error` : « publication SQS impossible, dépôt à refaire ») puis répond `503`. C'est le seul cas où l'API écrit `FAILED`.
 
 Exemple de `GET /status/<job_id>` après traitement :
 
