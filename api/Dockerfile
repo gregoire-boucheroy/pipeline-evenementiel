@@ -7,7 +7,11 @@ FROM python:3.12.16-slim-trixie AS builder
 WORKDIR /build
 RUN python -m venv /opt/venv
 COPY requirements.txt .
-RUN /opt/venv/bin/pip install --no-cache-dir --disable-pip-version-check -r requirements.txt
+# --no-compile : pas de .pyc dans l'image (~14 Mo). Avec PYTHONDONTWRITEBYTECODE et le système de
+# fichiers en lecture seule, Python compile les modules en mémoire au démarrage.
+# pip est ensuite retiré du venv (~13 Mo) : il ne sert qu'à l'installation.
+RUN /opt/venv/bin/pip install --no-cache-dir --disable-pip-version-check --no-compile -r requirements.txt \
+    && /opt/venv/bin/pip uninstall --yes --disable-pip-version-check pip
 
 # --- Stage 2 : image finale --------------------------------------------------
 FROM python:3.12.16-slim-trixie
