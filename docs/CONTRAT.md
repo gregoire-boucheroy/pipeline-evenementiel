@@ -115,7 +115,7 @@ Long polling : `receive_message(WaitTimeSeconds=10, MaxNumberOfMessages=5, Attri
 |---|---|
 | Succès | item `DONE` complet, puis `delete_message`, `jobs_processed_total` +1 |
 | Fichier S3 absent (`NoSuchKey`, ou bucket absent : `NoSuchBucket`) | erreur définitive (`PermanentError`) : item `FAILED` avec `error` contenant « introuvable », puis `delete_message`, `jobs_failed_total` +1 |
-| Message illisible (JSON invalide, champ manquant, autre exception) | erreur passagère : pas de suppression, `change_message_visibility(VisibilityTimeout=0)` pour une nouvelle tentative immédiate, `jobs_failed_total` +1. Après **3** réceptions, SQS le déplace dans `jobs-dlq`. À la 3e réception (`ApproximateReceiveCount` ≥ `MAX_RECEIVE_COUNT`), si le message contient un `job_id` lisible, l'item passe en `FAILED` (`update_item`, `error` contenant « DLQ », jamais par-dessus un `DONE`) avant de partir en DLQ |
+| Message illisible (JSON invalide, champ manquant, autre exception) | erreur passagère : pas de suppression, `change_message_visibility(VisibilityTimeout=0)` pour une nouvelle tentative immédiate, `jobs_failed_total` +1. Après **3** réceptions, SQS le déplace dans `jobs-dlq`. À la 3e réception (`ApproximateReceiveCount` ≥ `MAX_RECEIVE_COUNT`), si le message contient un `job_id` lisible **et que l'item existe** (job déposé par l'API), l'item passe en `FAILED` (`update_item` conditionnel `attribute_exists(job_id) AND #s <> :done`, `error` contenant « DLQ », jamais par-dessus un `DONE`) avant de partir en DLQ. Job inconnu ou déjà `DONE` : rien n'est écrit, simple log `INFO` |
 | `SIGTERM` (`docker stop`, rolling update) | finit le message en cours puis s'arrête, en moins de 15 s (`stop_grace_period`) |
 
 ## Métriques Prometheus
