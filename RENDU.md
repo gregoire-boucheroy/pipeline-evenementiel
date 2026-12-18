@@ -20,7 +20,7 @@
 
 > **1.** `put_object` S3 → **2.** `put_item` `PENDING` → **3.** `send_message` SQS → **4.** `202`. Le message part en dernier : quand le worker le reçoit, le fichier et l'item existent forcément.
 > Si on publiait **avant** `PENDING`, un worker rapide pourrait écrire `DONE`, puis l'API écraserait l'item avec `PENDING` : le job resterait `PENDING` pour toujours alors qu'il est traité. Et sans le fichier dans S3, le worker aurait un `NoSuchKey` → `FAILED` à tort.
-> Avec cet ordre, si une étape échoue, l'API répond `503` sans publier de message. Seule limite : si c'est l'envoi SQS qui échoue, l'item reste `PENDING`, mais le client a reçu un `503` et sait qu'il doit redéposer.
+> Avec cet ordre, si une étape échoue, l'API répond `503` sans publier de message. Si c'est l'envoi SQS qui échoue (item déjà `PENDING`), l'API repasse l'item en `FAILED` (`error: "publication SQS impossible, dépôt à refaire"`) avant le `503` : `GET /status` ne montre jamais un `PENDING` que personne ne traitera (#22, `test_upload_503_when_queue_missing_marks_job_failed`).
 
 **Q3.** Comment l'API obtient-elle ses identifiants AWS en compose, puis en Swarm ? Pourquoi garder un « repli » sur les variables d'environnement ?
 
@@ -46,7 +46,7 @@
 
 > **Définitive** : réessayer ne changera rien. Exemple : le fichier n'existe pas dans S3 (`NoSuchKey`, `NoSuchBucket`) → `PermanentError` → item `FAILED` avec `error: "fichier introuvable : s3://uploads/…"`, puis `delete_message`.
 > **Passagère** (ou inconnue) : l'erreur peut disparaître toute seule. Exemple : Floci injoignable (timeout, `EndpointConnectionError`) → `change_message_visibility(VisibilityTimeout=0)` pour réessayer tout de suite ; après 3 réceptions, SQS déplace le message dans `jobs-dlq`.
-> Un message illisible (JSON invalide) suit ce second chemin : sans `job_id`, on ne peut même pas écrire `FAILED`, donc il est mis de côté dans la DLQ pour examen, sans bloquer les autres dépôts. Dans les deux cas le worker ne plante pas (`except` dans `handle()`).
+> Un message illisible (JSON invalide, champ manquant) suit ce second chemin et finit dans la DLQ pour examen, sans bloquer les autres dépôts. À sa 3e réception (`ApproximateReceiveCount` ≥ 3), si son `job_id` est lisible et que l'item existe, le worker le passe en `FAILED` avec un `update_item` conditionnel (garde `filename` et `submitted_at`, jamais par-dessus un `DONE`) : le client ne reste pas sur un `PENDING` éternel (#23, #32). Sans `job_id` (JSON invalide), il n'y a rien à marquer. Dans tous les cas le worker ne plante pas (`except` dans `handle()`).
 
 **Q3.** Pourquoi un long polling (`WaitTimeSeconds=10`) plutôt qu'une boucle `receive_message` + `sleep(1)` ?
 
