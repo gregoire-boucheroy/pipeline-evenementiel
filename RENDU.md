@@ -8,37 +8,52 @@
 
 ---
 
-## 1. Rôle API — @…
+## 1. Rôle API — @gab-gde
 
 **Q1.** Pourquoi `POST /upload` renvoie-t-il `202 Accepted` et pas `200 OK` ? Que doit faire le client ensuite ?
 
-> …
+> `202 Accepted` veut dire « demande acceptée, traitement pas encore fait ». L'API ne fait que ranger le fichier (S3), noter le job `PENDING` (DynamoDB) et publier un message (SQS) : le comptage et le SHA-256 sont faits plus tard par le worker. Elle répond donc en quelques millisecondes, même le soir de la date limite avec des centaines de dépôts en attente. Un `200 OK` laisserait croire que le résultat est déjà prêt.
+> Le client garde le `job_id` et interroge `GET /status/<job_id>` jusqu'à `DONE` ou `FAILED` :
+> `curl -s localhost:8000/status/$JOB_ID` → `{"status": "PENDING", …}`, puis `{"status": "DONE", "sha256": "…", …}`.
 
 **Q2.** Dans quel ordre l'API écrit-elle dans S3, DynamoDB et SQS ? Que se passerait-il si on envoyait le message SQS **avant** d'écrire `PENDING` ?
 
-> …
+> **1.** `put_object` S3 → **2.** `put_item` `PENDING` → **3.** `send_message` SQS → **4.** `202`. Le message part en dernier : quand le worker le reçoit, le fichier et l'item existent forcément.
+> Si on publiait **avant** `PENDING`, un worker rapide pourrait écrire `DONE`, puis l'API écraserait l'item avec `PENDING` : le job resterait `PENDING` pour toujours alors qu'il est traité. Et sans le fichier dans S3, le worker aurait un `NoSuchKey` → `FAILED` à tort.
+> Avec cet ordre, si une étape échoue, l'API répond `503` sans publier de message. Seule limite : si c'est l'envoi SQS qui échoue, l'item reste `PENDING`, mais le client a reçu un `503` et sait qu'il doit redéposer.
 
 **Q3.** Comment l'API obtient-elle ses identifiants AWS en compose, puis en Swarm ? Pourquoi garder un « repli » sur les variables d'environnement ?
 
-> …
+> Tout passe par `read_secret(name, env_var)` : l'API lit d'abord le fichier `/run/secrets/aws_access_key_id` (idem pour `aws_secret_access_key`), sinon la variable d'environnement.
+> - **compose** : pas de secrets, `compose.yml` injecte `AWS_ACCESS_KEY_ID=test` / `AWS_SECRET_ACCESS_KEY=test` (ancre `x-aws-env`) → repli sur l'environnement ;
+> - **Swarm** : `swarm-up.sh` crée les Docker secrets, montés en lecture seule dans `/run/secrets/` → c'est le fichier qui est lu.
+>
+> Le repli permet de garder **la même image et le même code** partout (compose, tests unitaires moto, e2e en CI), alors que les Docker secrets n'existent qu'en Swarm. Vérifié par `test_read_secret_prefers_file`.
 
 **Q4.** Comparez `docker history` de votre image avant / après le multi-stage. Qu'est-ce qui a disparu de l'image finale, et pourquoi la taille ne baisse-t-elle pas autant qu'espéré ?
 
 > …
 
-## 2. Rôle Worker — @…
+## 2. Rôle Worker — @gab-gde
 
 **Q1.** Que se passe-t-il si le worker plante **entre** `receive_message` et `delete_message` ? Le fichier est-il perdu ? Peut-il être traité deux fois ?
 
-> …
+> Le message n'est pas supprimé : il est seulement invisible pendant le `VisibilityTimeout` (30 s). Ensuite SQS le rend de nouveau visible et un autre worker (ou le même, redémarré) le reprend. Le fichier n'est **pas perdu** : il est toujours dans S3, et le message toujours dans la queue.
+> Oui, un job peut être traité **deux fois** (SQS standard livre « au moins une fois », et un crash entre `put_item` et `delete_message` rejoue tout). Ce n'est pas grave car le traitement est **idempotent** : même fichier → mêmes lignes, mots, octets et SHA-256, et `put_item` réécrit le même item (seul `processed_at` change).
+> Chaque réception incrémente `ApproximateReceiveCount` : un message qui fait planter le worker à chaque fois finit en DLQ après 3 essais.
 
 **Q2.** Quelle différence faites-vous entre une erreur « définitive » (→ `FAILED`) et une erreur « passagère » (→ retry puis DLQ) ? Donnez un exemple de chaque.
 
-> …
+> **Définitive** : réessayer ne changera rien. Exemple : le fichier n'existe pas dans S3 (`NoSuchKey`, `NoSuchBucket`) → `PermanentError` → item `FAILED` avec `error: "fichier introuvable : s3://uploads/…"`, puis `delete_message`.
+> **Passagère** (ou inconnue) : l'erreur peut disparaître toute seule. Exemple : Floci injoignable (timeout, `EndpointConnectionError`) → `change_message_visibility(VisibilityTimeout=0)` pour réessayer tout de suite ; après 3 réceptions, SQS déplace le message dans `jobs-dlq`.
+> Un message illisible (JSON invalide) suit ce second chemin : sans `job_id`, on ne peut même pas écrire `FAILED`, donc il est mis de côté dans la DLQ pour examen, sans bloquer les autres dépôts. Dans les deux cas le worker ne plante pas (`except` dans `handle()`).
 
 **Q3.** Pourquoi un long polling (`WaitTimeSeconds=10`) plutôt qu'une boucle `receive_message` + `sleep(1)` ?
 
-> …
+> Avec `WaitTimeSeconds=10`, la requête reste ouverte jusqu'à l'arrivée d'un message (ou 10 s) : le message est traité **dès qu'il arrive**, au lieu d'attendre jusqu'à 1 s de plus avec `sleep(1)`.
+> Quand la queue est vide, on passe d'environ 1 requête par seconde et par worker à 1 toutes les 10 s : beaucoup moins d'appels (facturés sur un vrai AWS) et de CPU pour rien.
+> Le short polling n'interroge qu'une partie des serveurs SQS et peut répondre vide alors que des messages existent ; le long polling les interroge tous.
+> Enfin, 10 s reste sous le `stop_grace_period` de 15 s : sur `SIGTERM`, la boucle sort au plus tard à la fin du polling en cours.
 
 **Q4.** Avec 2 replicas du worker en Swarm, comment SQS évite-t-il qu'un même message soit traité par les deux en même temps ? Montrez-le avec une requête PromQL.
 
