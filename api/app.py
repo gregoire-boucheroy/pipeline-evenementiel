@@ -5,12 +5,14 @@ Contrat : voir docs/CONTRAT.md (source de vérité partagée avec le worker).
 
 import json
 import os
+import threading
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
 from flask import Flask, Response, jsonify, request
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 from werkzeug.utils import secure_filename
@@ -25,10 +27,16 @@ app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024  # 10 Mo max par fichier
 
 # --- Métriques Prometheus -----------------------------------------------------
-# TODO(api): déclarer les 3 métriques du contrat : un Counter `uploads_total`,
-#   un Counter `http_requests_total` avec les labels `route` et `code`,
-#   un Histogram `upload_bytes` (buckets adaptés à des fichiers de 100 o à 10 Mo).
-#   Doc : https://prometheus.github.io/client_python/instrumenting/
+UPLOADS = Counter("uploads_total", "Nombre de fichiers déposés avec succès (POST /upload -> 202)")
+HTTP_REQUESTS = Counter("http_requests_total", "Requêtes HTTP reçues par l'API", ["route", "code"])
+UPLOAD_BYTES = Histogram(
+    "upload_bytes",
+    "Taille des fichiers déposés, en octets",
+    buckets=(100, 1_000, 10_000, 100_000, 500_000, 1_000_000, 5_000_000, 10_000_000),
+)
+
+# Erreurs « Floci injoignable ou ressource absente » : l'API répond 503 au lieu de planter en 500
+AWS_ERRORS = (BotoCoreError, ClientError)
 
 
 def read_secret(name, env_var):
@@ -40,9 +48,21 @@ def read_secret(name, env_var):
         return os.environ.get(env_var)
 
 
+# Une session boto3 n'est pas thread-safe et gunicorn sert les requêtes avec 4 threads :
+# chaque thread garde donc sa propre session (le chargement des modèles de service reste en cache).
+_local = threading.local()
+
+
+def _session():
+    if getattr(_local, "session", None) is None:
+        _local.session = boto3.session.Session()
+    return _local.session
+
+
 def aws(service, kind="client"):
     """Crée un client (ou une ressource) boto3 pointant vers Floci."""
-    factory = boto3.client if kind == "client" else boto3.resource
+    session = _session()
+    factory = session.client if kind == "client" else session.resource
     return factory(
         service,
         endpoint_url=os.environ.get("AWS_ENDPOINT_URL"),
@@ -58,15 +78,26 @@ def to_json(item):
     return {k: int(v) if isinstance(v, Decimal) else v for k, v in item.items()}
 
 
-# TODO(api): compter chaque requête dans HTTP_REQUESTS avec un hook `@app.after_request`
-#   (route = request.url_rule.rule, ou "unknown" ; code = str(response.status_code)).
+@app.after_request
+def count_request(response):
+    route = request.url_rule.rule if request.url_rule is not None else "unknown"
+    HTTP_REQUESTS.labels(route=route, code=str(response.status_code)).inc()
+    return response
+
+
+@app.errorhandler(413)
+def too_large(_err):
+    return jsonify(error="fichier trop volumineux (10 Mo maximum)"), 413
 
 
 @app.get("/healthz")
 def healthz():
-    # TODO(api): vérifier que Floci est joignable (ex. head_bucket sur le bucket) ;
-    #   200 {"status": "ok", "version": APP_VERSION} sinon 503 {"status": "error"}.
-    return jsonify(status="à implémenter", version=APP_VERSION), 501
+    try:
+        aws("s3").head_bucket(Bucket=BUCKET_NAME)
+    except AWS_ERRORS as exc:
+        app.logger.warning("healthz : bucket %s injoignable (%s)", BUCKET_NAME, exc)
+        return jsonify(status="error", version=APP_VERSION), 503
+    return jsonify(status="ok", version=APP_VERSION), 200
 
 
 @app.post("/upload")
@@ -80,21 +111,38 @@ def upload():
     key = f"{job_id}/{filename}"
     now = datetime.now(UTC).isoformat()
 
-    # TODO(api): en respectant docs/CONTRAT.md, dans CET ORDRE :
-    #   1. déposer `data` dans S3 (put_object) sous la clé `key` ;
-    #   2. écrire l'item {job_id, status: "PENDING", filename, submitted_at} dans DynamoDB ;
-    #   3. publier le message JSON du contrat dans la queue SQS (get_queue_url puis send_message) ;
-    #   4. incrémenter UPLOADS, observer len(data) dans UPLOAD_BYTES ;
-    #   5. répondre 202 {"job_id": ...}.
-    #   Doc boto3 : https://boto3.amazonaws.com/v1/documentation/api/latest/reference/services/sqs.html
-    return jsonify(error="à implémenter"), 501
+    # Ordre imposé par le contrat : S3 -> DynamoDB (PENDING) -> SQS.
+    # Le message n'est publié qu'une fois le fichier et le statut écrits : le worker ne peut
+    # donc jamais recevoir un job dont le fichier ou l'item n'existe pas encore.
+    try:
+        aws("s3").put_object(Bucket=BUCKET_NAME, Key=key, Body=data)
+        aws("dynamodb", "resource").Table(TABLE_NAME).put_item(
+            Item={"job_id": job_id, "status": "PENDING", "filename": filename, "submitted_at": now}
+        )
+        sqs = aws("sqs")
+        queue_url = sqs.get_queue_url(QueueName=QUEUE_NAME)["QueueUrl"]
+        message = {"job_id": job_id, "bucket": BUCKET_NAME, "key": key, "submitted_at": now}
+        sqs.send_message(QueueUrl=queue_url, MessageBody=json.dumps(message))
+    except AWS_ERRORS as exc:
+        app.logger.error("upload %s : échec de l'écriture dans Floci (%s)", job_id, exc)
+        return jsonify(error="stockage indisponible, réessayez plus tard"), 503
+
+    UPLOADS.inc()
+    UPLOAD_BYTES.observe(len(data))
+    app.logger.info("upload %s : %s (%d octets) en attente de traitement", job_id, filename, len(data))
+    return jsonify(job_id=job_id), 202
 
 
 @app.get("/status/<job_id>")
 def status(job_id):
-    # TODO(api): lire l'item `job_id` dans DynamoDB (get_item) ;
-    #   404 {"error": ...} s'il n'existe pas, sinon 200 avec l'item (passé dans to_json).
-    return jsonify(error="à implémenter"), 501
+    try:
+        item = aws("dynamodb", "resource").Table(TABLE_NAME).get_item(Key={"job_id": job_id}).get("Item")
+    except AWS_ERRORS as exc:
+        app.logger.error("status %s : lecture DynamoDB impossible (%s)", job_id, exc)
+        return jsonify(error="stockage indisponible, réessayez plus tard"), 503
+    if item is None:
+        return jsonify(error=f"job {job_id} inconnu"), 404
+    return jsonify(to_json(item)), 200
 
 
 @app.get("/metrics")

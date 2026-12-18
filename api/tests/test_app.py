@@ -89,3 +89,31 @@ def test_read_secret_prefers_file(tmp_path, monkeypatch):
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "from-env")
     assert api.read_secret("aws_access_key_id", "AWS_ACCESS_KEY_ID") == "from-file"
     assert api.read_secret("absent", "AWS_ACCESS_KEY_ID") == "from-env"
+
+
+def test_healthz_503_when_bucket_missing(client):
+    boto3.client("s3").delete_bucket(Bucket="uploads")
+    resp = client.get("/healthz")
+    assert resp.status_code == 503
+    assert resp.get_json()["status"] == "error"
+
+
+def test_upload_503_when_queue_missing(client):
+    sqs = boto3.client("sqs")
+    sqs.delete_queue(QueueUrl=sqs.get_queue_url(QueueName="jobs")["QueueUrl"])
+    resp = upload(client)
+    assert resp.status_code == 503
+    assert "error" in resp.get_json()
+
+
+def test_upload_too_large_is_413(client, monkeypatch):
+    monkeypatch.setitem(api.app.config, "MAX_CONTENT_LENGTH", 10)
+    resp = upload(client, content=b"x" * 100)
+    assert resp.status_code == 413
+    assert "error" in resp.get_json()
+
+
+def test_http_requests_labelled_by_route_and_code(client):
+    client.get("/status/inconnu")
+    text = client.get("/metrics").get_data(as_text=True)
+    assert 'http_requests_total{code="404",route="/status/<job_id>"}' in text
