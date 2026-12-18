@@ -98,6 +98,24 @@ def test_healthz_503_when_bucket_missing(client):
     resp = client.get("/healthz")
     assert resp.status_code == 503
     assert resp.get_json()["status"] == "error"
+    assert resp.get_json()["failed"] == "bucket uploads"
+
+
+def test_healthz_503_when_table_missing(client):
+    # incident #46 : table supprimée, bucket et queues intacts → l'API ne doit plus se dire saine
+    boto3.client("dynamodb").delete_table(TableName="results")
+    resp = client.get("/healthz")
+    assert resp.status_code == 503
+    assert resp.get_json()["failed"] == "table results"
+    assert upload(client).status_code == 503  # le symptôme vu pendant l'incident
+
+
+def test_healthz_503_when_queue_missing(client):
+    sqs = boto3.client("sqs")
+    sqs.delete_queue(QueueUrl=sqs.get_queue_url(QueueName="jobs")["QueueUrl"])
+    resp = client.get("/healthz")
+    assert resp.status_code == 503
+    assert resp.get_json()["failed"] == "queue jobs"
 
 
 def test_upload_503_when_queue_missing_marks_job_failed(client):
