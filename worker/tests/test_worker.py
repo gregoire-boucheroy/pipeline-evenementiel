@@ -8,6 +8,7 @@ import sys
 import boto3
 import pytest
 from moto import mock_aws
+from prometheus_client import REGISTRY
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -87,3 +88,55 @@ def test_sigterm_stops_loop():
     worker.running = True
     worker.stop(15, None)
     assert worker.running is False
+
+
+def test_done_item_keeps_submitted_at_and_adds_processed_at(aws_env):
+    s3, sqs, url, table = aws_env
+    s3.put_object(Bucket="uploads", Key="j3/rapport.txt", Body=b"x\n")
+    body = {"job_id": "j3", "bucket": "uploads", "key": "j3/rapport.txt", "submitted_at": "2026-01-01T00:00:00+00:00"}
+    worker.handle(send_and_receive(sqs, url, json.dumps(body)), sqs, url, s3, table)
+    item = table.get_item(Key={"job_id": "j3"})["Item"]
+    assert item["submitted_at"] == "2026-01-01T00:00:00+00:00"
+    assert item["processed_at"] >= item["submitted_at"]
+    assert item["sha256"] == hashlib.sha256(b"x\n").hexdigest()
+    # attributs exactement ceux du contrat (docs/CONTRAT.md, item DynamoDB à plat)
+    assert set(item) == {"job_id", "status", "filename", "submitted_at", "processed_at",
+                         "lines", "words", "bytes", "sha256"}
+
+
+def test_missing_bucket_gives_failed(aws_env):
+    s3, sqs, url, table = aws_env
+    body = json.dumps({"job_id": "j4", "bucket": "n-existe-pas", "key": "j4/a.txt"})
+    worker.handle(send_and_receive(sqs, url, body), sqs, url, s3, table)
+    item = table.get_item(Key={"job_id": "j4"})["Item"]
+    assert item["status"] == "FAILED"
+    assert set(item) == {"job_id", "status", "filename", "processed_at", "error"}
+
+
+def test_message_without_key_is_retried(aws_env):
+    s3, sqs, url, table = aws_env
+    msg = send_and_receive(sqs, url, json.dumps({"job_id": "j5"}))
+    worker.handle(msg, sqs, url, s3, table)  # KeyError attrapée : pas de crash
+    assert sqs.receive_message(QueueUrl=url)["Messages"][0]["Body"] == msg["Body"]
+    assert "Item" not in table.get_item(Key={"job_id": "j5"})
+
+
+def test_poison_message_ends_in_dlq_after_3_receives(aws_env):
+    s3, sqs, url, table = aws_env
+    dlq_url = sqs.create_queue(QueueName="jobs-dlq")["QueueUrl"]
+    dlq_arn = sqs.get_queue_attributes(QueueUrl=dlq_url, AttributeNames=["QueueArn"])["Attributes"]["QueueArn"]
+    policy = json.dumps({"deadLetterTargetArn": dlq_arn, "maxReceiveCount": "3"})
+    sqs.set_queue_attributes(QueueUrl=url, Attributes={"RedrivePolicy": policy})
+    sqs.send_message(QueueUrl=url, MessageBody="pas du JSON")
+    for _ in range(3):
+        worker.handle(sqs.receive_message(QueueUrl=url)["Messages"][0], sqs, url, s3, table)
+    # 4e réception : SQS a déplacé le message en DLQ, la queue principale est vide
+    assert "Messages" not in sqs.receive_message(QueueUrl=url)
+    assert sqs.receive_message(QueueUrl=dlq_url)["Messages"][0]["Body"] == "pas du JSON"
+
+
+def test_failure_metrics_are_counted(aws_env):
+    s3, sqs, url, table = aws_env
+    before = REGISTRY.get_sample_value("jobs_failed_total")
+    worker.handle(send_and_receive(sqs, url, "{"), sqs, url, s3, table)
+    assert REGISTRY.get_sample_value("jobs_failed_total") == before + 1
