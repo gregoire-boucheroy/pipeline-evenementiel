@@ -43,7 +43,7 @@ Publié **après** l'écriture S3 et l'item `PENDING`, pour que le worker trouve
 | `key` | string | clé S3 du fichier, voir ci-dessus |
 | `submitted_at` | string | ISO 8601 UTC : `datetime.now(UTC).isoformat()` |
 
-Le worker lit `job_id`, `bucket` et `key` ; il n'a pas besoin de `submitted_at`.
+Le worker lit `job_id`, `bucket` et `key`, et **recopie `submitted_at`** dans l'item : `put_item` remplace l'item entier, sans cette copie la date de dépôt disparaîtrait au passage à `DONE` ou `FAILED`.
 
 ## Item DynamoDB (`results`)
 
@@ -54,7 +54,7 @@ Un seul item par job, **à plat** : `GET /status` le renvoie tel quel.
 | `job_id` | S | API | clé de partition |
 | `status` | S | API puis worker | valeurs possibles : `PENDING`, `DONE`, `FAILED` |
 | `filename` | S | API puis worker | nom du fichier (dernier segment de `key`) |
-| `submitted_at` | S | API | ISO 8601 UTC |
+| `submitted_at` | S | API (recopié par le worker) | ISO 8601 UTC |
 | `processed_at` | S | worker | ISO 8601 UTC, quand le statut passe à `DONE` ou `FAILED` |
 | `lines` | N | worker | si `DONE` : `len(texte.splitlines())` |
 | `words` | N | worker | si `DONE` : `len(texte.split())` |
@@ -112,7 +112,7 @@ Long polling : `receive_message(WaitTimeSeconds=10, MaxNumberOfMessages=5)`. Le 
 | Cas | Décision |
 |---|---|
 | Succès | item `DONE` complet, puis `delete_message`, `jobs_processed_total` +1 |
-| Fichier S3 absent (`NoSuchKey`) | erreur définitive (`PermanentError`) : item `FAILED` avec `error` contenant « introuvable », puis `delete_message`, `jobs_failed_total` +1 |
+| Fichier S3 absent (`NoSuchKey`, ou bucket absent : `NoSuchBucket`) | erreur définitive (`PermanentError`) : item `FAILED` avec `error` contenant « introuvable », puis `delete_message`, `jobs_failed_total` +1 |
 | Message illisible (JSON invalide, champ manquant, autre exception) | erreur passagère : pas de suppression, `change_message_visibility(VisibilityTimeout=0)` pour une nouvelle tentative immédiate, `jobs_failed_total` +1. Après **3** réceptions, SQS le déplace dans `jobs-dlq` |
 | `SIGTERM` (`docker stop`, rolling update) | finit le message en cours puis s'arrête, en moins de 15 s (`stop_grace_period`) |
 
