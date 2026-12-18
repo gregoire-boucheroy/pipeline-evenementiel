@@ -104,15 +104,21 @@
 
 **E2.** Quelle modification du contrat (`docs/CONTRAT.md`) avez-vous dû négocier entre rôles ? Lien vers l'issue ou la PR.
 
-> …
+> **`submitted_at`, entre l'API et le Worker** ([#13](https://github.com/gregoire-boucheroy/pipeline-evenementiel/pull/13), [review](https://github.com/gregoire-boucheroy/pipeline-evenementiel/pull/13#pullrequestreview-6408470038)). Le premier jet du contrat disait que le worker n'avait pas besoin de `submitted_at`. Or le worker écrit `DONE` avec `put_item`, qui **remplace** l'item entier : la date de dépôt écrite par l'API aurait disparu à chaque traitement. On a convenu que l'API met `submitted_at` dans le message SQS et que le worker le recopie (commit `d0d9564` dans #13), avec un test sur les attributs exacts de l'item.
+> **`FAILED` avant la DLQ, entre le Worker et la Plateforme** ([#17](https://github.com/gregoire-boucheroy/pipeline-evenementiel/issues/17) → [#23](https://github.com/gregoire-boucheroy/pipeline-evenementiel/pull/23), affiné dans [#32](https://github.com/gregoire-boucheroy/pipeline-evenementiel/pull/32)). En v1, un message parti en DLQ laissait son job `PENDING` pour toujours. Le worker le marque maintenant `FAILED` à sa dernière réception : `MAX_RECEIVE_COUNT` est lu à la fois par le worker et par `init-aws.sh` (`maxReceiveCount` de la `RedrivePolicy`), et le contrat autorise ici un `update_item` conditionnel au lieu de `put_item`.
 
 **E3.** Quelle review vous a fait trouver un vrai problème ? Lien vers le commentaire.
 
-> …
+> La review de @gregoire-boucheroy sur [#37](https://github.com/gregoire-boucheroy/pipeline-evenementiel/pull/37#pullrequestreview-6410553804). La PR corrigeait les 5 CVE HIGH de l'image de base par un `apt-get upgrade` : CI verte, Trivy à 0. Il a relancé `./scripts/check.sh` et mesuré 225 / 217 Mo au lieu de 195 / 187 Mo, au-dessus de la limite de 200 Mo : les paquets mis à jour s'ajoutent par-dessus les anciens, qui restent dans les couches de l'image de base. La CI ne mesure pas la taille, donc on l'aurait découvert à la notation. On a retiré l'upgrade, documenté le risque accepté (section 1) et gagné ~20 Mo par image autrement (`--no-compile`, pip retiré du venv).
+> Autre exemple : sa [review de #23](https://github.com/gregoire-boucheroy/pipeline-evenementiel/pull/23#pullrequestreview-6409757788), testée sur Floci, a montré qu'un `job_id` inconnu créait un item `FAILED` « fantôme » sans `filename` ni `submitted_at` (corrigé dans #32).
 
 **E4.** Si vous deviez passer de 1 à 3 nœuds Swarm, que faudrait-il changer (registry, volumes, Floci…) ?
 
-> …
+> - **Registry** : celle de `swarm-up.sh` est un simple conteneur publié sur `127.0.0.1:5000` du nœud 1 : les deux autres nœuds ne pourraient pas tirer `localhost:5000/pipeline-api`. Il faudrait la lancer comme service Swarm publié sur le port 5000 (le routing mesh rend `localhost:5000` valable sur chaque nœud), ou tirer les images que la CI publie déjà sur GHCR, en adaptant leurs noms dans `stack.yml` (`ghcr.io/<owner>/<repo>/api:<tag>`).
+> - **Volumes** : `floci-data`, `prometheus-data` et `grafana-data` sont des volumes **locaux** au nœud. Si Floci redémarrait sur un autre nœud, il repartirait d'un volume vide (bucket, queues et table perdus, et le job `init` ne repasse pas). Il faut épingler les services avec état sur un nœud (`placement.constraints: [node.labels.data == true]`) ou passer à un stockage partagé (NFS).
+> - **Floci** reste une instance unique, non réplicable : c'est le point de défaillance unique du système, comme Prometheus et Grafana.
+> - **Cluster** : `swarm init --advertise-addr` avec l'IP réelle du nœud (et non `127.0.0.1`), `docker swarm join` sur les deux autres, ports 2377/tcp, 7946/tcp+udp et 4789/udp ouverts entre nœuds, et idéalement 3 managers pour le quorum Raft (la perte d'un nœud est alors tolérée).
+> Rien à changer pour les réseaux overlay, les secrets, les configs et `tasks.api` / `tasks.worker` : Swarm les distribue sur tous les nœuds.
 
 ## 6. Post-mortem d'incident (séquence 4)
 
