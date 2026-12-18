@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 import os
 import sys
 
@@ -185,14 +186,32 @@ def test_invalid_json_goes_to_dlq_without_item(aws_env):
     assert sqs.receive_message(QueueUrl=dlq_url)["Messages"][0]["Body"] == "pas du JSON"
 
 
-def test_failed_before_dlq_never_overwrites_done(aws_env):
+def test_failed_before_dlq_never_overwrites_done(aws_env, caplog):
     s3, sqs, url, table = aws_env
     setup_dlq(sqs, url)
     table.put_item(Item={"job_id": "j8", "status": "DONE", "lines": 1})
     sqs.send_message(QueueUrl=url, MessageBody=json.dumps({"job_id": "j8"}))
+    caplog.set_level(logging.INFO, logger="worker")
     for _ in range(3):
         worker.handle(receive_with_count(sqs, url), sqs, url, s3, table)
-    assert table.get_item(Key={"job_id": "j8"})["Item"]["status"] == "DONE"
+    assert table.get_item(Key={"job_id": "j8"})["Item"] == {"job_id": "j8", "status": "DONE", "lines": 1}
+    # refus de la condition = cas normal : journalisé en INFO, pas de fausse alerte ERROR
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert any(r.levelno == logging.INFO and "j8 non marqué FAILED" in r.getMessage() for r in caplog.records)
+
+
+def test_unknown_job_id_creates_no_item_before_dlq(aws_env, caplog):
+    s3, sqs, url, table = aws_env
+    dlq_url = setup_dlq(sqs, url)
+    # job_id jamais déposé par l'API : pas d'item FAILED « fantôme » sans filename ni submitted_at
+    sqs.send_message(QueueUrl=url, MessageBody=json.dumps({"job_id": "inconnu"}))
+    caplog.set_level(logging.INFO, logger="worker")
+    for _ in range(3):
+        worker.handle(receive_with_count(sqs, url), sqs, url, s3, table)
+    assert table.scan()["Count"] == 0
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert "Messages" not in sqs.receive_message(QueueUrl=url)  # le message part quand même en DLQ
+    assert json.loads(sqs.receive_message(QueueUrl=dlq_url)["Messages"][0]["Body"]) == {"job_id": "inconnu"}
 
 
 def test_receive_count_parsing():

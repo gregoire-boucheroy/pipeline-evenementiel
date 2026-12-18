@@ -141,7 +141,8 @@ def mark_failed_before_dlq(body, exc, table):
 
     Sans ça, l'item resterait PENDING pour toujours alors que le message part en DLQ.
     update_item (et pas put_item) : on garde filename et submitted_at écrits par l'API,
-    même si le message est incomplet. La condition évite d'écraser un job déjà DONE.
+    même si le message est incomplet. La condition ne marque que les jobs déposés par l'API
+    (l'item existe) et jamais un job déjà DONE.
     """
     try:
         job = json.loads(body)
@@ -154,12 +155,19 @@ def mark_failed_before_dlq(body, exc, table):
         table.update_item(
             Key={"job_id": job["job_id"]},
             UpdateExpression="SET #s = :failed, #e = :error, processed_at = :now",
-            ConditionExpression="attribute_not_exists(job_id) OR #s <> :done",
+            # sans attribute_exists, update_item créerait un item FAILED « fantôme » pour un job_id inconnu
+            ConditionExpression="attribute_exists(job_id) AND #s <> :done",
             # status et error sont des mots réservés DynamoDB (voir docs/CONTRAT.md)
             ExpressionAttributeNames={"#s": "status", "#e": "error"},
             ExpressionAttributeValues={":failed": "FAILED", ":error": reason, ":now": now_iso(), ":done": "DONE"},
         )
         log.warning("job %s FAILED : %s", job["job_id"], reason)
+    except ClientError as write_exc:
+        if write_exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            # cas prévu par la condition, pas une panne : simple information
+            log.info("job %s non marqué FAILED avant la DLQ : inconnu de l'API ou déjà DONE", job["job_id"])
+        else:
+            log.error("impossible de marquer le job %s FAILED avant la DLQ : %s", job["job_id"], write_exc)
     except Exception as write_exc:  # noqa: BLE001
         log.error("impossible de marquer le job %s FAILED avant la DLQ : %s", job["job_id"], write_exc)
 
