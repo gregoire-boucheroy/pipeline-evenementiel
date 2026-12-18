@@ -6,7 +6,9 @@ FROM python:3.12.16-slim-trixie AS builder
 WORKDIR /build
 RUN python -m venv /opt/venv
 COPY requirements.txt .
-RUN /opt/venv/bin/pip install --no-cache-dir --disable-pip-version-check -r requirements.txt
+# --no-compile et pip retiré du venv : même gain de taille que l'API (voir api/Dockerfile)
+RUN /opt/venv/bin/pip install --no-cache-dir --disable-pip-version-check --no-compile -r requirements.txt \
+    && /opt/venv/bin/pip uninstall --yes --disable-pip-version-check pip
 
 # --- Stage 2 : image finale --------------------------------------------------
 FROM python:3.12.16-slim-trixie
