@@ -4,6 +4,7 @@ import io
 import json
 import os
 import sys
+import threading
 
 import boto3
 import pytest
@@ -28,6 +29,7 @@ def client():
             AttributeDefinitions=[{"AttributeName": "job_id", "AttributeType": "S"}],
             BillingMode="PAY_PER_REQUEST",
         )
+        api._local.__dict__.clear()  # clients boto3 en cache : chaque test repart de zéro
         yield api.app.test_client()
 
 
@@ -117,3 +119,13 @@ def test_http_requests_labelled_by_route_and_code(client):
     client.get("/status/inconnu")
     text = client.get("/metrics").get_data(as_text=True)
     assert 'http_requests_total{code="404",route="/status/<job_id>"}' in text
+
+
+def test_boto3_clients_reused_per_thread(client):
+    assert api.aws("s3") is api.aws("s3")
+    assert api.aws("dynamodb", "resource") is api.aws("dynamodb", "resource")
+    other = {}
+    t = threading.Thread(target=lambda: other.setdefault("s3", api.aws("s3")))
+    t.start()
+    t.join()
+    assert other["s3"] is not api.aws("s3")  # un client par thread gunicorn

@@ -49,28 +49,27 @@ def read_secret(name, env_var):
 
 
 # Une session boto3 n'est pas thread-safe et gunicorn sert les requêtes avec 4 threads :
-# chaque thread garde donc sa propre session (le chargement des modèles de service reste en cache).
+# chaque thread garde donc sa propre session ET ses propres clients, créés au premier appel
+# puis réutilisés (recréer 3 clients à chaque /upload coûtait ~36 ms par requête).
 _local = threading.local()
 
 
-def _session():
+def aws(service, kind="client"):
+    """Client (ou ressource) boto3 pointant vers Floci, créé une fois par thread puis réutilisé."""
     if getattr(_local, "session", None) is None:
         _local.session = boto3.session.Session()
-    return _local.session
-
-
-def aws(service, kind="client"):
-    """Crée un client (ou une ressource) boto3 pointant vers Floci."""
-    session = _session()
-    factory = session.client if kind == "client" else session.resource
-    return factory(
-        service,
-        endpoint_url=os.environ.get("AWS_ENDPOINT_URL"),
-        region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1"),
-        aws_access_key_id=read_secret("aws_access_key_id", "AWS_ACCESS_KEY_ID"),
-        aws_secret_access_key=read_secret("aws_secret_access_key", "AWS_SECRET_ACCESS_KEY"),
-        config=Config(connect_timeout=2, read_timeout=5, retries={"max_attempts": 2}),
-    )
+        _local.clients = {}
+    if (service, kind) not in _local.clients:
+        factory = _local.session.client if kind == "client" else _local.session.resource
+        _local.clients[(service, kind)] = factory(
+            service,
+            endpoint_url=os.environ.get("AWS_ENDPOINT_URL"),
+            region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1"),
+            aws_access_key_id=read_secret("aws_access_key_id", "AWS_ACCESS_KEY_ID"),
+            aws_secret_access_key=read_secret("aws_secret_access_key", "AWS_SECRET_ACCESS_KEY"),
+            config=Config(connect_timeout=2, read_timeout=5, retries={"max_attempts": 2}),
+        )
+    return _local.clients[(service, kind)]
 
 
 def to_json(item):
