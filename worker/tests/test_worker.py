@@ -140,3 +140,62 @@ def test_failure_metrics_are_counted(aws_env):
     before = REGISTRY.get_sample_value("jobs_failed_total")
     worker.handle(send_and_receive(sqs, url, "{"), sqs, url, s3, table)
     assert REGISTRY.get_sample_value("jobs_failed_total") == before + 1
+
+
+def setup_dlq(sqs, url):
+    dlq_url = sqs.create_queue(QueueName="jobs-dlq")["QueueUrl"]
+    dlq_arn = sqs.get_queue_attributes(QueueUrl=dlq_url, AttributeNames=["QueueArn"])["Attributes"]["QueueArn"]
+    policy = json.dumps({"deadLetterTargetArn": dlq_arn, "maxReceiveCount": "3"})
+    sqs.set_queue_attributes(QueueUrl=url, Attributes={"RedrivePolicy": policy})
+    return dlq_url
+
+
+def receive_with_count(sqs, url):
+    """Comme la boucle du worker : on demande ApproximateReceiveCount."""
+    return sqs.receive_message(QueueUrl=url, AttributeNames=["ApproximateReceiveCount"])["Messages"][0]
+
+
+def test_readable_job_marked_failed_before_dlq(aws_env):
+    s3, sqs, url, table = aws_env
+    dlq_url = setup_dlq(sqs, url)
+    # item PENDING écrit par l'API ; message sans "key" : process() échoue à chaque fois
+    table.put_item(Item={"job_id": "j7", "status": "PENDING", "filename": "r.txt", "submitted_at": "2026-01-01"})
+    sqs.send_message(QueueUrl=url, MessageBody=json.dumps({"job_id": "j7"}))
+    for attempt in range(1, 4):
+        worker.handle(receive_with_count(sqs, url), sqs, url, s3, table)
+        status = table.get_item(Key={"job_id": "j7"})["Item"]["status"]
+        assert status == ("FAILED" if attempt == 3 else "PENDING")
+    item = table.get_item(Key={"job_id": "j7"})["Item"]
+    assert "DLQ" in item["error"]
+    assert (item["filename"], item["submitted_at"]) == ("r.txt", "2026-01-01")  # update_item garde les champs de l'API
+    assert "processed_at" in item
+    # le message part quand même en DLQ pour examen
+    assert "Messages" not in sqs.receive_message(QueueUrl=url)
+    assert json.loads(sqs.receive_message(QueueUrl=dlq_url)["Messages"][0]["Body"]) == {"job_id": "j7"}
+
+
+def test_invalid_json_goes_to_dlq_without_item(aws_env):
+    s3, sqs, url, table = aws_env
+    dlq_url = setup_dlq(sqs, url)
+    sqs.send_message(QueueUrl=url, MessageBody="pas du JSON")
+    for _ in range(3):
+        worker.handle(receive_with_count(sqs, url), sqs, url, s3, table)  # ne plante jamais
+    assert table.scan()["Count"] == 0
+    assert "Messages" not in sqs.receive_message(QueueUrl=url)  # 4e réception : SQS le déplace en DLQ
+    assert sqs.receive_message(QueueUrl=dlq_url)["Messages"][0]["Body"] == "pas du JSON"
+
+
+def test_failed_before_dlq_never_overwrites_done(aws_env):
+    s3, sqs, url, table = aws_env
+    setup_dlq(sqs, url)
+    table.put_item(Item={"job_id": "j8", "status": "DONE", "lines": 1})
+    sqs.send_message(QueueUrl=url, MessageBody=json.dumps({"job_id": "j8"}))
+    for _ in range(3):
+        worker.handle(receive_with_count(sqs, url), sqs, url, s3, table)
+    assert table.get_item(Key={"job_id": "j8"})["Item"]["status"] == "DONE"
+
+
+def test_receive_count_parsing():
+    assert worker.receive_count({"Attributes": {"ApproximateReceiveCount": "3"}}) == 3
+    assert worker.receive_count({}) == 0
+    assert worker.receive_count({"Attributes": {"ApproximateReceiveCount": "?"}}) == 0

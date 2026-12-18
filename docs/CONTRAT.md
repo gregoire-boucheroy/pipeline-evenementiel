@@ -64,14 +64,14 @@ Un seul item par job, **à plat** : `GET /status` le renvoie tel quel.
 
 - `texte` = `data.decode("utf-8", errors="replace")` : un fichier binaire ne fait jamais planter le worker.
 - Le SHA-256 est calculé sur les **octets bruts** (`data`), pas sur le texte décodé.
-- Le worker écrit l'item **complet** avec `put_item` (pas `update_item`). Si un jour on passe à `update_item` : `status`, `lines` et `bytes` sont des **mots réservés** DynamoDB, à aliaser (`#s`, `#l`, `#b` via `ExpressionAttributeNames`).
+- Le worker écrit l'item **complet** avec `put_item`, sauf dans un cas : le passage en `FAILED` juste avant la DLQ (voir « Gestion des erreurs du worker ») se fait avec `update_item`, pour garder `filename` et `submitted_at` écrits par l'API. `status`, `error`, `lines` et `bytes` sont des **mots réservés** DynamoDB, à aliaser (`#s`, `#e`, `#l`, `#b` via `ExpressionAttributeNames`).
 
 Cycle de vie :
 
 ```
 POST /upload ──► PENDING ──► DONE      (traitement réussi)
                     └──────► FAILED    (fichier S3 absent)
-message illisible ──► 3 réceptions ──► jobs-dlq (l'item, s'il existe, reste PENDING)
+message illisible ──► 3 réceptions ──► jobs-dlq (si le job_id est lisible, l'item passe en FAILED à la 3e réception)
 ```
 
 ## API HTTP (port 8000)
@@ -109,13 +109,13 @@ Exemple de `GET /status/<job_id>` après traitement :
 
 ## Gestion des erreurs du worker
 
-Long polling : `receive_message(WaitTimeSeconds=10, MaxNumberOfMessages=5)`. Le worker ne doit **jamais** planter à cause d'un message.
+Long polling : `receive_message(WaitTimeSeconds=10, MaxNumberOfMessages=5, AttributeNames=["ApproximateReceiveCount"])`. Le worker ne doit **jamais** planter à cause d'un message.
 
 | Cas | Décision |
 |---|---|
 | Succès | item `DONE` complet, puis `delete_message`, `jobs_processed_total` +1 |
 | Fichier S3 absent (`NoSuchKey`, ou bucket absent : `NoSuchBucket`) | erreur définitive (`PermanentError`) : item `FAILED` avec `error` contenant « introuvable », puis `delete_message`, `jobs_failed_total` +1 |
-| Message illisible (JSON invalide, champ manquant, autre exception) | erreur passagère : pas de suppression, `change_message_visibility(VisibilityTimeout=0)` pour une nouvelle tentative immédiate, `jobs_failed_total` +1. Après **3** réceptions, SQS le déplace dans `jobs-dlq` |
+| Message illisible (JSON invalide, champ manquant, autre exception) | erreur passagère : pas de suppression, `change_message_visibility(VisibilityTimeout=0)` pour une nouvelle tentative immédiate, `jobs_failed_total` +1. Après **3** réceptions, SQS le déplace dans `jobs-dlq`. À la 3e réception (`ApproximateReceiveCount` ≥ `MAX_RECEIVE_COUNT`), si le message contient un `job_id` lisible, l'item passe en `FAILED` (`update_item`, `error` contenant « DLQ », jamais par-dessus un `DONE`) avant de partir en DLQ |
 | `SIGTERM` (`docker stop`, rolling update) | finit le message en cours puis s'arrête, en moins de 15 s (`stop_grace_period`) |
 
 ## Métriques Prometheus
@@ -140,6 +140,7 @@ Prometheus scrape `api:8000` et `worker:9100` (en Swarm : `tasks.api` / `tasks.w
 | `SECRETS_DIR` | `/run/secrets` |
 | `APP_VERSION` (API) | `dev` (build arg `APP_VERSION`, renvoyé par `/healthz`) |
 | `METRICS_PORT` (worker) | `9100` |
+| `MAX_RECEIVE_COUNT` (worker, init) | `3`, doit être identique au `maxReceiveCount` de la RedrivePolicy |
 
 **Ports internes** : API `8000`, métriques worker `9100`, Floci `4566`, Prometheus `9090`, Grafana `3000`, Portainer `9000` (Swarm).
 
