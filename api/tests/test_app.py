@@ -100,12 +100,17 @@ def test_healthz_503_when_bucket_missing(client):
     assert resp.get_json()["status"] == "error"
 
 
-def test_upload_503_when_queue_missing(client):
+def test_upload_503_when_queue_missing_marks_job_failed(client):
     sqs = boto3.client("sqs")
     sqs.delete_queue(QueueUrl=sqs.get_queue_url(QueueName="jobs")["QueueUrl"])
     resp = upload(client)
     assert resp.status_code == 503
     assert "error" in resp.get_json()
+    # aucun message publié : l'item ne doit pas rester PENDING pour toujours
+    items = boto3.resource("dynamodb").Table("results").scan()["Items"]
+    assert len(items) == 1
+    assert items[0]["status"] == "FAILED"
+    assert "SQS" in items[0]["error"]
 
 
 def test_upload_too_large_is_413(client, monkeypatch):

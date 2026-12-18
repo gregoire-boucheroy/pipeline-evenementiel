@@ -84,6 +84,11 @@ def count_request(response):
     return response
 
 
+def unavailable():
+    """Réponse du contrat quand Floci (S3, DynamoDB ou SQS) ne répond pas."""
+    return jsonify(error="stockage indisponible, réessayez plus tard"), 503
+
+
 @app.errorhandler(413)
 def too_large(_err):
     return jsonify(error="fichier trop volumineux (10 Mo maximum)"), 413
@@ -113,18 +118,29 @@ def upload():
     # Ordre imposé par le contrat : S3 -> DynamoDB (PENDING) -> SQS.
     # Le message n'est publié qu'une fois le fichier et le statut écrits : le worker ne peut
     # donc jamais recevoir un job dont le fichier ou l'item n'existe pas encore.
+    item = {"job_id": job_id, "status": "PENDING", "filename": filename, "submitted_at": now}
     try:
         aws("s3").put_object(Bucket=BUCKET_NAME, Key=key, Body=data)
-        aws("dynamodb", "resource").Table(TABLE_NAME).put_item(
-            Item={"job_id": job_id, "status": "PENDING", "filename": filename, "submitted_at": now}
-        )
+        table = aws("dynamodb", "resource").Table(TABLE_NAME)
+        table.put_item(Item=item)
+    except AWS_ERRORS as exc:
+        app.logger.error("upload %s : échec de l'écriture dans Floci (%s)", job_id, exc)
+        return unavailable()
+
+    try:
         sqs = aws("sqs")
         queue_url = sqs.get_queue_url(QueueName=QUEUE_NAME)["QueueUrl"]
         message = {"job_id": job_id, "bucket": BUCKET_NAME, "key": key, "submitted_at": now}
         sqs.send_message(QueueUrl=queue_url, MessageBody=json.dumps(message))
     except AWS_ERRORS as exc:
-        app.logger.error("upload %s : échec de l'écriture dans Floci (%s)", job_id, exc)
-        return jsonify(error="stockage indisponible, réessayez plus tard"), 503
+        # L'item PENDING existe déjà mais aucun worker ne recevra ce job : on le passe en FAILED
+        # pour que la base reste cohérente (le client reçoit 503 et doit redéposer).
+        app.logger.error("upload %s : publication SQS impossible (%s), job marqué FAILED", job_id, exc)
+        try:
+            table.put_item(Item={**item, "status": "FAILED", "error": "publication SQS impossible, dépôt à refaire"})
+        except AWS_ERRORS as write_exc:
+            app.logger.error("upload %s : impossible d'écrire FAILED (%s)", job_id, write_exc)
+        return unavailable()
 
     UPLOADS.inc()
     UPLOAD_BYTES.observe(len(data))
@@ -138,7 +154,7 @@ def status(job_id):
         item = aws("dynamodb", "resource").Table(TABLE_NAME).get_item(Key={"job_id": job_id}).get("Item")
     except AWS_ERRORS as exc:
         app.logger.error("status %s : lecture DynamoDB impossible (%s)", job_id, exc)
-        return jsonify(error="stockage indisponible, réessayez plus tard"), 503
+        return unavailable()
     if item is None:
         return jsonify(error=f"job {job_id} inconnu"), 404
     return jsonify(to_json(item)), 200
