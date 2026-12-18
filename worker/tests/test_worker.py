@@ -99,13 +99,18 @@ def test_done_item_keeps_submitted_at_and_adds_processed_at(aws_env):
     assert item["submitted_at"] == "2026-01-01T00:00:00+00:00"
     assert item["processed_at"] >= item["submitted_at"]
     assert item["sha256"] == hashlib.sha256(b"x\n").hexdigest()
+    # attributs exactement ceux du contrat (docs/CONTRAT.md, item DynamoDB à plat)
+    assert set(item) == {"job_id", "status", "filename", "submitted_at", "processed_at",
+                         "lines", "words", "bytes", "sha256"}
 
 
 def test_missing_bucket_gives_failed(aws_env):
     s3, sqs, url, table = aws_env
     body = json.dumps({"job_id": "j4", "bucket": "n-existe-pas", "key": "j4/a.txt"})
     worker.handle(send_and_receive(sqs, url, body), sqs, url, s3, table)
-    assert table.get_item(Key={"job_id": "j4"})["Item"]["status"] == "FAILED"
+    item = table.get_item(Key={"job_id": "j4"})["Item"]
+    assert item["status"] == "FAILED"
+    assert set(item) == {"job_id", "status", "filename", "processed_at", "error"}
 
 
 def test_message_without_key_is_retried(aws_env):

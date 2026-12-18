@@ -93,14 +93,14 @@ def compute_stats(data):
 
 
 def job_item(job, status, **fields):
-    """Item DynamoDB complet d'un job (les champs vides sont omis)."""
-    key = job.get("key", "")
+    """Item DynamoDB complet d'un job, au format du contrat (les champs vides sont omis).
+
+    put_item remplace l'item entier : submitted_at (écrit par l'API) est donc recopié depuis le message.
+    """
     item = {
         "job_id": job["job_id"],
         "status": status,
-        "filename": job.get("filename") or key.rsplit("/", 1)[-1],
-        "bucket": job.get("bucket", BUCKET_NAME),
-        "key": key,
+        "filename": job.get("key", "").rsplit("/", 1)[-1],
         "submitted_at": job.get("submitted_at"),
         "processed_at": now_iso(),
         **fields,
