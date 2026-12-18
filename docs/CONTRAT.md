@@ -5,7 +5,7 @@
 > (template `📜 Contrat d'interface`). Toute modification ultérieure passe par une PR relue
 > par les rôles concernés.
 >
-> Validé par : API ☐ · Worker ☐ · Plateforme ☑ · CI & Ops ☑
+> Validé par : API ☑ · Worker ☑ · Plateforme ☑ · CI & Ops ☑
 
 Équipe de deux : @gab-gde valide **API** et **Worker**, @gregoire-boucheroy valide **Plateforme** et **CI & Ops**.
 
