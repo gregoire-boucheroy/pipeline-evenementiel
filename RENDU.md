@@ -32,7 +32,26 @@
 
 **Q4.** Comparez `docker history` de votre image avant / après le multi-stage. Qu'est-ce qui a disparu de l'image finale, et pourquoi la taille ne baisse-t-elle pas autant qu'espéré ?
 
-> …
+> Mesuré le 18/12 en reconstruisant le Dockerfile du modèle (`a202fa9`), celui de #9 et celui de `main` (#37) ; taille = somme des couches de `docker history --human=false`, comme `check.sh` :
+> ```text
+> $ docker history --format '{{.Size}}\t{{.CreatedBy}}' <image>       # couches non vides
+> AVANT : Dockerfile du modèle (python:3.12.16-trixie, un étage) : 1 282 Mo
+>   79.3MB  RUN pip install -r requirements.txt
+>   72.8MB  Python compilé depuis les sources
+>   19.8MB  apt-get install tk-dev uuid-dev …
+>    709MB  apt-get install gcc g++ make autoconf lib*-dev …
+>    202MB  apt-get install git mercurial subversion …
+>     65MB  apt-get install curl wget gnupg …
+>    134MB  Debian trixie
+> APRÈS : main (deux étages, base slim) : 173 Mo (195 Mo avec #9)
+>   39.4MB  COPY /opt/venv /opt/venv                 (61.1MB avec #9)
+>     41kB  RUN groupadd … useradd … (UID 10001)
+>   41.4MB  Python
+>   4.93MB  apt-get install ca-certificates netbase tzdata
+>   87.7MB  Debian trixie (slim)
+> ```
+> **Ce qui a disparu** : les outils de compilation et de développement de l'image complète (couches de 709, 202 et 65 Mo : `gcc`, `make`, `git`, en-têtes `-dev`…), le cache pip (`/root/.cache/pip`, 21 Mo dans la couche `pip install` de 79 Mo) et `requirements.txt`. Il ne reste que la base slim, le venv copié du builder et `app.py` ; depuis #37, le venv n'a plus ni pip ni `.pyc` (61 → 39 Mo).
+> **Pourquoi moins qu'espéré** : sur les 1 087 Mo gagnés par #9, 1 069 viennent du passage de la base complète à `slim`, pas du multi-stage. Celui-ci ne retire que ce qui reste dans le builder, et le nôtre n'y laisse presque rien : toutes nos dépendances arrivent en wheels déjà construites (pur Python, MarkupSafe précompilée), donc ni `gcc` ni en-têtes dans le builder. Avec un Dockerfile d'essai à un seul étage (`slim` + `pip install --no-cache-dir`), on obtient 191 Mo, contre 195 Mo pour #9. Le reste est nécessaire à l'exécution : la base slim (Debian + interpréteur, 134 Mo, 77 % de l'image finale) et botocore (31 des 39 Mo du venv : les définitions JSON de tous les services AWS). Et les couches s'additionnent : un fichier supprimé dans une couche suivante pèse toujours (les 30 Mo d'`apt-get upgrade` ci-dessous). Seul ce que copie `COPY --from=builder` compte.
 
 **Risque accepté : CVE HIGH de l'image de base (images API et Worker, #36).** Trivy signale 11 vulnérabilités HIGH corrigeables par image (5 CVE dans les paquets Debian `openssl`, `libc6`, `passwd`, `libzstd1`) et aucune CRITICAL : le scan bloquant reste vert et le rapport SARIF les garde visibles dans l'onglet *Security*. Les correctifs Debian existent, mais `python:3.12.16-slim-trixie` (dernière 3.12, reconstruite le 28/11) ne les contient pas encore.
 Un `apt-get upgrade` dans le Dockerfile les corrige (0 HIGH) mais ajoute une couche de 30 Mo : les anciennes versions restent dans les couches de l'image de base. Les images passeraient à 225 / 217 Mo, au-dessus de la limite de 200 Mo (mesures de @gregoire-boucheroy dans sa review de #37). On ne patche donc pas dans le Dockerfile : on reconstruit dès que l'image amont est mise à jour, et #36 reste ouverte jusque-là.
