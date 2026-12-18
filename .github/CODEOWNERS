@@ -7,10 +7,10 @@
 # docs/, tests/ et RENDU.md n'ont pas de propriétaire : toute l'équipe les relit.
 
 # Rôle 1 — API
-/api/                    @LOGIN_API
+/api/                    @gab-gde
 
 # Rôle 2 — Worker
-/worker/                 @LOGIN_WORKER
+/worker/                 @gab-gde
 
 # Rôle 3 — Plateforme
 /infra/                  @LOGIN_INFRA
