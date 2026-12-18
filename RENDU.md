@@ -78,7 +78,7 @@ Un `apt-get upgrade` dans le Dockerfile les corrige (0 HIGH) mais ajoute une cou
 **Q3.** Pourquoi `docker stack deploy` a-t-il besoin d'une registry, alors que `docker compose` non ?
 
 > `docker compose` construit les images sur la machine où tournent les conteneurs : elles sont déjà dans le cache local. `docker stack deploy` ignore `build:` et confie les tâches à l'orchestrateur, qui peut les placer sur n'importe quel nœud : chaque nœud doit pouvoir **tirer** l'image par son nom.
-> D'où la registry `localhost:5000` lancée par `swarm-up.sh` et les images `localhost:5000/pipeline-api:1.0.0` dans `stack.yml`. C'est aussi ce qui permet le rolling update : `docker service update --image …:1.1.0` fait tirer la nouvelle version.
+> D'où la registry `localhost:5000` lancée par `swarm-up.sh`, et dans `stack.yml` des images nommées `${REGISTRY:-localhost:5000}/pipeline-api:${TAG:-1.0.0}` : registry et version sont des variables. C'est ce qui permet le rolling update : on pousse `TAG=1.1.0` dans la registry, puis `docker service update --image …:1.1.0` fait tirer la nouvelle version (E1).
 
 **Q4.** Les Docker secrets n'existent qu'en mode Swarm. Où se trouve le secret dans le conteneur, et en quoi est-ce mieux qu'une variable d'environnement ?
 
@@ -110,7 +110,7 @@ Un `apt-get upgrade` dans le Dockerfile les corrige (0 HIGH) mais ajoute une cou
 **Q4.** Collez une capture (ou la requête PromQL) du panel Grafana le plus utile pendant `./scripts/load.sh`, et expliquez ce qu'il montre.
 
 > Panel « Jobs traites par replica du worker » : `sum by (instance) (rate(jobs_processed_total[1m]))`.
-> Pendant `./scripts/load.sh 200 8` en Swarm (200 uploads, tous en `202`) : `10.0.1.11:9100` → 1,78 job/s et `10.0.1.12:9100` → 1,76 job/s, soit 99 et 102 jobs traités au total. Les deux réplicas consomment la même queue et se partagent la charge à parts presque égales (SQS ne donne un message qu'à un consommateur à la fois). Si une courbe tombe à 0 pendant que l'autre continue, un réplica est bloqué alors que le service paraît en bonne santé.
+> Pendant `./scripts/load.sh 200 8` en Swarm (200 uploads, tous en `202`) : `10.0.1.11:9100` → 1,78 job/s et `10.0.1.12:9100` → 1,76 job/s, soit 99 et 102 jobs traités au total (compteurs bruts `jobs_processed_total` depuis le démarrage de la stack : le job en plus est celui de `tests/e2e.sh`, lancé juste avant `load.sh`, 200 + 1 = 201). Les deux réplicas consomment la même queue et se partagent la charge à parts presque égales (SQS ne donne un message qu'à un consommateur à la fois). Si une courbe tombe à 0 pendant que l'autre continue, un réplica est bloqué alors que le service paraît en bonne santé.
 
 ## 5. Questions d'équipe
 
