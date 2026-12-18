@@ -139,6 +139,7 @@ jobs:
           format: sarif
           output: trivy-${{ matrix.component }}.sarif
           severity: CRITICAL,HIGH
+          limit-severities-for-sarif: true   # sinon le SARIF contient aussi LOW et MEDIUM
           ignore-unfixed: true
           exit-code: "0"
       - name: Publier le rapport dans l'onglet Security
