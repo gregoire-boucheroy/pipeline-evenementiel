@@ -34,6 +34,9 @@
 
 > …
 
+**Risque accepté : CVE HIGH de l'image de base (images API et Worker, #36).** Trivy signale 11 vulnérabilités HIGH corrigeables par image (5 CVE dans les paquets Debian `openssl`, `libc6`, `passwd`, `libzstd1`) et aucune CRITICAL : le scan bloquant reste vert et le rapport SARIF les garde visibles dans l'onglet *Security*. Les correctifs Debian existent, mais `python:3.12.16-slim-trixie` (dernière 3.12, reconstruite le 28/11) ne les contient pas encore.
+Un `apt-get upgrade` dans le Dockerfile les corrige (0 HIGH) mais ajoute une couche de 30 Mo : les anciennes versions restent dans les couches de l'image de base. Les images passeraient à 225 / 217 Mo, au-dessus de la limite de 200 Mo (mesures de @gregoire-boucheroy dans sa review de #37). On ne patche donc pas dans le Dockerfile : on reconstruit dès que l'image amont est mise à jour, et #36 reste ouverte jusque-là.
+
 ## 2. Rôle Worker — @gab-gde
 
 **Q1.** Que se passe-t-il si le worker plante **entre** `receive_message` et `delete_message` ? Le fichier est-il perdu ? Peut-il être traité deux fois ?
