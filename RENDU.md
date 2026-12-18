@@ -57,7 +57,8 @@
 
 **Q4.** Avec 2 replicas du worker en Swarm, comment SQS évite-t-il qu'un même message soit traité par les deux en même temps ? Montrez-le avec une requête PromQL.
 
-> …
+> Quand un réplica reçoit un message (`receive_message`), SQS le rend **invisible** aux autres consommateurs pendant le `VisibilityTimeout` (30 s) : l'autre réplica, qui interroge la même queue, ne peut pas le recevoir. Le worker le supprime après l'écriture `DONE` ; s'il plante, le message redevient visible et l'autre le reprend. Aucun verrou à coder entre réplicas, et un traitement dure quelques dizaines de millisecondes (p95 mesuré : 48 ms), très loin des 30 s.
+> PromQL : `sum by (instance) (increase(jobs_processed_total[5m]))`, à comparer à `sum(increase(uploads_total[5m]))`. Pendant `./scripts/load.sh 200 8` en Swarm (mesure de la section 4, Q4) : 99 jobs pour `10.0.1.11:9100` et 102 pour `10.0.1.12:9100`, pour 200 dépôts. Chaque réplica traite environ la moitié des messages, et la somme correspond au nombre de dépôts, pas au double : aucun message n'a été traité par les deux. L'écart de 1 vient soit de l'extrapolation d'`increase()`, soit d'une double livraison exceptionnelle (SQS standard), sans effet puisque le traitement est idempotent (Q1).
 
 ## 3. Rôle Plateforme — @…
 
