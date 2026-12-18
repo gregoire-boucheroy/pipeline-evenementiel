@@ -21,6 +21,8 @@ QUEUE_NAME = os.environ.get("QUEUE_NAME", "jobs")
 TABLE_NAME = os.environ.get("TABLE_NAME", "results")
 METRICS_PORT = int(os.environ.get("METRICS_PORT", "9100"))
 SECRETS_DIR = os.environ.get("SECRETS_DIR", "/run/secrets")
+# Doit valoir le maxReceiveCount de la RedrivePolicy posée par infra/init/init-aws.sh
+MAX_RECEIVE_COUNT = int(os.environ.get("MAX_RECEIVE_COUNT", "3"))
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s worker %(levelname)s %(message)s")
 log = logging.getLogger("worker")
@@ -126,6 +128,42 @@ def process(body, s3, table):
     log.info("job %s DONE : %d lignes, %d mots, %d octets", job_id, stats["lines"], stats["words"], stats["bytes"])
 
 
+def receive_count(message):
+    """Nombre de réceptions du message (attribut ApproximateReceiveCount), 0 si inconnu."""
+    try:
+        return int(message.get("Attributes", {}).get("ApproximateReceiveCount", 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def mark_failed_before_dlq(body, exc, table):
+    """Dernière réception avant la DLQ : si le job_id est lisible, l'item passe en FAILED.
+
+    Sans ça, l'item resterait PENDING pour toujours alors que le message part en DLQ.
+    update_item (et pas put_item) : on garde filename et submitted_at écrits par l'API,
+    même si le message est incomplet. La condition évite d'écraser un job déjà DONE.
+    """
+    try:
+        job = json.loads(body)
+    except ValueError:
+        return  # JSON illisible : pas de job_id, le message part en DLQ sans item à marquer
+    if not isinstance(job, dict) or not isinstance(job.get("job_id"), str) or not job["job_id"]:
+        return
+    reason = f"message illisible après {MAX_RECEIVE_COUNT} tentatives, déplacé en DLQ ({type(exc).__name__})"
+    try:
+        table.update_item(
+            Key={"job_id": job["job_id"]},
+            UpdateExpression="SET #s = :failed, #e = :error, processed_at = :now",
+            ConditionExpression="attribute_not_exists(job_id) OR #s <> :done",
+            # status et error sont des mots réservés DynamoDB (voir docs/CONTRAT.md)
+            ExpressionAttributeNames={"#s": "status", "#e": "error"},
+            ExpressionAttributeValues={":failed": "FAILED", ":error": reason, ":now": now_iso(), ":done": "DONE"},
+        )
+        log.warning("job %s FAILED : %s", job["job_id"], reason)
+    except Exception as write_exc:  # noqa: BLE001
+        log.error("impossible de marquer le job %s FAILED avant la DLQ : %s", job["job_id"], write_exc)
+
+
 def handle(message, sqs, queue_url, s3, table):
     """Traite un message et décide de son sort : supprimé, FAILED, ou retenté (→ DLQ)."""
     receipt = message["ReceiptHandle"]
@@ -146,6 +184,8 @@ def handle(message, sqs, queue_url, s3, table):
     except Exception as exc:  # noqa: BLE001 - le worker ne doit jamais planter à cause d'un message
         log.warning("message %s en échec (%s: %s), remis en queue", message.get("MessageId"), type(exc).__name__, exc)
         JOBS_FAILED.inc()
+        if receive_count(message) >= MAX_RECEIVE_COUNT:
+            mark_failed_before_dlq(message["Body"], exc, table)
         try:
             # Visibilité à 0 : re-livré immédiatement ; après 3 réceptions, SQS l'envoie en DLQ
             sqs.change_message_visibility(QueueUrl=queue_url, ReceiptHandle=receipt, VisibilityTimeout=0)
@@ -178,7 +218,12 @@ def main():
     while running:
         try:
             # Long polling : la requête attend jusqu'à 10 s qu'un message arrive (pas de boucle active)
-            resp = sqs.receive_message(QueueUrl=queue_url, WaitTimeSeconds=10, MaxNumberOfMessages=5)
+            resp = sqs.receive_message(
+                QueueUrl=queue_url,
+                WaitTimeSeconds=10,
+                MaxNumberOfMessages=5,
+                AttributeNames=["ApproximateReceiveCount"],  # pour marquer FAILED avant la DLQ
+            )
         except Exception as exc:  # noqa: BLE001
             log.warning("receive_message en échec (%s), nouvel essai dans 2 s", exc)
             time.sleep(2)
