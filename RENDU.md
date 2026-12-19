@@ -163,28 +163,49 @@ Un `apt-get upgrade` dans le Dockerfile les corrige (0 HIGH) mais ajoute une cou
 
 | | |
 |---|---|
-| Issue | #… |
-| PR de correction | #… |
-| Détecté à / résolu à | … / … |
+| Issue | #46 |
+| PR de correction | #47 |
+| Détecté à / résolu à | 15 h 17 / 15 h 20 (production rétablie), le 18/12 ; correctif mergé à 16 h 05 |
 
 **Résumé** (2 lignes, compréhensible par un non-technicien) :
 
-> …
+> Pendant 3 à 4 minutes, plus aucun fichier ne pouvait être déposé : la table où l'on enregistre l'état des dépôts avait disparu.
+> Rien ne signalait la panne, seuls nos dépôts de test l'ont révélée, et les résultats des dépôts précédents sont perdus.
 
-**Chronologie** :
+**Chronologie** (stack compose sur le poste de @gregoire-boucheroy, le 18/12) :
 
 | Heure | Événement |
 |---|---|
-| | |
+| 15:15:00 | `./scripts/incident.sh` lancé (panne tirée au sort) |
+| 15:16:02 | Dernier contrôle normal : 5/5 uploads en `202` (`load.sh 5 1` chaque minute) |
+| 15:17:04 | **Détection** : 5/5 uploads en `503` « stockage indisponible » |
+| 15:17:56 | Tout paraît sain : conteneurs `healthy`, `/healthz` → `200`, aucune cible Prometheus DOWN |
+| ~15:19 | Logs de l'API : `ResourceNotFoundException` sur `PutItem` à chaque upload |
+| ~15:19 | Ressources Floci listées : bucket `uploads` et queues `jobs` / `jobs-dlq` présents, **table `results` absente** |
+| 15:20:00 | Issue #46 ouverte |
+| 15:20:06 | Réparation : `docker compose run --rm init` (idempotent) → « Table results : créée », le reste « existe déjà » |
+| 15:20:43 | `tests/e2e.sh` réussi (upload → `DONE`) : **production rétablie** |
+| 15:22 | Impact complété dans #46 (résultats perdus, fichiers orphelins dans S3) ; trou de détection identifié : `/healthz` ne vérifie que le bucket |
+| 15:23 | PR #47 ouverte : `/healthz` vérifie bucket, table et queue |
+| 15:57 | Incident rejoué sur la branche de #47 : `/healthz` → `503 {"failed": "table results"}` immédiatement, API `unhealthy` en 32 s |
+| 16:04 | #47 approuvée, après un test de premier déploiement Swarm (aucune tâche remplacée) |
+| 16:05 | #47 mergée, #46 fermée |
 
 **Cause racine** (les « 5 pourquoi ») :
 
-> …
+> 1. Pourquoi les dépôts échouaient-ils ? Le `put_item` de l'API sur la table `results` répondait `ResourceNotFoundException`, d'où le `503`.
+> 2. Pourquoi la table manquait-elle ? Elle a disparu de Floci alors que la stack tournait, et rien ne la recrée : `init` ne tourne qu'au démarrage (`restart: "no"`).
+> 3. Pourquoi aucune alerte ? `/healthz` ne vérifiait que le bucket : l'API restait `healthy` et toutes les cibles Prometheus UP. Seuls les uploads de test ont montré la panne.
+> 4. Pourquoi `/healthz` ne vérifiait-il que le bucket ? Le contrat le définissait comme « Floci répond » (`head_bucket`) : un test de joignabilité de Floci, pas de la présence des ressources dont un dépôt a besoin.
+> 5. Pourquoi ce choix n'a-t-il pas été remis en question ? Aucun test ne simulait la disparition d'une autre ressource que le bucket : seul `test_healthz_503_when_bucket_missing` existait.
 
 **Ce qui a bien marché / ce qui a mal marché** :
 
-> …
+> **Bien marché** : détection en une minute grâce à l'upload de test périodique. Le log de l'API nommait l'opération et l'erreur (`PutItem`, `ResourceNotFoundException`) : diagnostic en deux minutes. `init-aws.sh` est idempotent, donc la réparation a tenu en une commande, et la production était rétablie 37 s après. Le correctif a été vérifié en rejouant l'incident, en compose et sur un premier déploiement Swarm.
+> **Mal marché** : aucun signal automatique, la stack se déclarait saine pendant que 100 % des dépôts échouaient. Les résultats des jobs antérieurs ont disparu avec la table (`GET /status` → `404` pour ces jobs). Chaque dépôt refusé en `503` a laissé son fichier dans S3, sans job pour le traiter.
 
 **Actions pour que ça ne se reproduise pas** (avec un responsable chacune) :
 
-- [ ] …
+- [x] `/healthz` vérifie le bucket, la table et la queue, avec des tests qui rejouent l'incident (#47) — @gab-gde
+- [ ] `POST /upload` supprime le fichier S3 quand l'écriture DynamoDB échoue, pour ne plus laisser d'orphelins — @gab-gde
+- [ ] Alerte Grafana sur le panel « Erreurs 5xx de l'API » (> 0 pendant 2 min), pour ne plus dépendre d'un humain qui regarde — @gregoire-boucheroy
